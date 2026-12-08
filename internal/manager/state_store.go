@@ -10,16 +10,17 @@ import (
 )
 
 const (
-	stateDBName        = "graydeck.sqlite"
-	legacyTrafficDB    = "traffic-connections.sqlite"
-	stateSubscriptions = "subscriptions"
-	stateTraffic       = "traffic-summary"
-	stateTrafficImport = "traffic-jsonl-imported"
-	stateCoreVersion   = "version-mihomo"
-	stateCoreLatest    = "version-mihomo-latest"
-	statePanelVersion  = "version-zashboard"
-	statePanelLatest   = "version-zashboard-latest"
-	stateLatestVersion = "version-graydeck-latest"
+	stateDBName            = "graydeck.sqlite"
+	legacyTrafficDB        = "traffic-connections.sqlite"
+	stateSubscriptions     = "subscriptions"
+	stateTraffic           = "traffic-summary"
+	stateTrafficCheckpoint = "traffic-checkpoint"
+	stateTrafficImport     = "traffic-jsonl-imported"
+	stateCoreVersion       = "version-mihomo"
+	stateCoreLatest        = "version-mihomo-latest"
+	statePanelVersion      = "version-zashboard"
+	statePanelLatest       = "version-zashboard-latest"
+	stateLatestVersion     = "version-graydeck-latest"
 )
 
 type stateStore struct{ db *sql.DB }
@@ -74,7 +75,7 @@ func openStateStore(dir string) (*stateStore, error) {
 		db.Close()
 		return nil, err
 	}
-	if _, err := db.Exec(stateSchema + trafficDetailSchema); err != nil {
+	if _, err := db.Exec(stateSchema + subscriptionSchema + trafficDetailSchema + trafficSummarySchema); err != nil {
 		db.Close()
 		return nil, err
 	}

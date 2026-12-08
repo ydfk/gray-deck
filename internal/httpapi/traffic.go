@@ -69,11 +69,11 @@ func (r *Router) handleTrafficAnalysis(w http.ResponseWriter, req *http.Request)
 		http.Error(w, "invalid groupBy", http.StatusBadRequest)
 		return
 	}
-	report, err := r.service.TrafficAnalysis(manager.TrafficAnalysisQuery{
+	report, err := r.service.TrafficAnalysis(req.Context(), manager.TrafficAnalysisQuery{
 		TrafficConnectionQuery: manager.TrafficConnectionQuery{
 			Period: params.Get("period"), ByUser: group != "ip", Kind: params.Get("kind"), Subject: params.Get("subject"),
 		},
-		Day: params.Get("day"), Hour: params.Get("hour"), Protocol: params.Get("protocol"), Target: params.Get("target"),
+		Day: params.Get("day"), Hour: params.Get("hour"), Protocol: params.Get("protocol"), Target: params.Get("target"), Node: params.Get("node"),
 	})
 	switch {
 	case errors.Is(err, manager.ErrTrafficDetailQuery):

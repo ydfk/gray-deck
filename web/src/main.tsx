@@ -5,6 +5,8 @@ import { RouterProvider } from 'react-router-dom'
 import { router } from './router'
 import { I18nProvider } from './i18n/I18nProvider'
 import './styles.css'
+import './workspace.css'
+import './traffic.css'
 
 const queryClient = new QueryClient()
 

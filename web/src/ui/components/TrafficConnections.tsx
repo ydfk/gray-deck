@@ -77,7 +77,7 @@ export function TrafficConnections({ period, group, subjects, formatBytes }: Pro
   })
   const query = useQuery({
     queryKey: ['traffic-connections', params.toString()],
-    queryFn: () => apiGet<TrafficConnectionReport>(`/api/traffic/connections?${params}`),
+    queryFn: ({ signal }) => apiGet<TrafficConnectionReport>(`/api/traffic/connections?${params}`, signal),
     refetchInterval: cursor ? false : 10_000,
     refetchOnWindowFocus: !cursor,
   })

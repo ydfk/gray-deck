@@ -1,11 +1,132 @@
 package manager
 
 import (
+	"database/sql"
 	"encoding/json"
 	"errors"
-	"sort"
+	"fmt"
+	"os"
 	"time"
 )
+
+const trafficSummarySchema = `
+CREATE TABLE IF NOT EXISTS traffic_usage (
+	bucket TEXT NOT NULL,
+	source_ip TEXT NOT NULL,
+	inbound_user TEXT NOT NULL,
+	upload INTEGER NOT NULL,
+	download INTEGER NOT NULL,
+	PRIMARY KEY(bucket,source_ip,inbound_user)
+) WITHOUT ROWID;
+`
+
+func (s *stateStore) loadTrafficState(path string) (trafficState, error) {
+	var state trafficState
+	content, found, err := s.get(stateTrafficCheckpoint)
+	if err != nil {
+		return state, err
+	}
+	if found {
+		err := json.Unmarshal(content, &state)
+		return state, err
+	}
+	content, found, err = s.get(stateTraffic)
+	if err != nil {
+		return state, err
+	}
+	if !found {
+		content, err = os.ReadFile(path)
+		if errors.Is(err, os.ErrNotExist) {
+			return state, nil
+		}
+		if err != nil {
+			return state, err
+		}
+	}
+
+	var legacy struct {
+		trafficState
+		Days map[string]trafficDay `json:"days"`
+	}
+	if err := json.Unmarshal(content, &legacy); err != nil {
+		return state, err
+	}
+	if legacy.StartedAt.IsZero() {
+		return state, errors.New("历史文件缺少采集起始时间")
+	}
+	payload, err := json.Marshal(legacy.trafficState)
+	if err != nil {
+		return state, err
+	}
+	tx, err := s.db.Begin()
+	if err != nil {
+		return state, err
+	}
+	defer tx.Rollback()
+	marker, err := tx.Exec("INSERT INTO app_state(key,value) VALUES(?,?) ON CONFLICT(key) DO NOTHING", stateTrafficCheckpoint, payload)
+	if err != nil {
+		return state, err
+	}
+	inserted, err := marker.RowsAffected()
+	if err != nil {
+		return state, err
+	}
+	if inserted == 0 {
+		if err := tx.QueryRow("SELECT value FROM app_state WHERE key=?", stateTrafficCheckpoint).Scan(&payload); err != nil {
+			return state, err
+		}
+		err := json.Unmarshal(payload, &state)
+		return state, err
+	}
+	if err := writeTrafficBuckets(tx, legacy.Days, "", ""); err != nil {
+		return state, err
+	}
+	if _, err := tx.Exec("DELETE FROM app_state WHERE key=?", stateTraffic); err != nil {
+		return state, err
+	}
+	return legacy.trafficState, tx.Commit()
+}
+
+func writeTrafficBuckets(tx *sql.Tx, buckets map[string]trafficDay, before, through string) error {
+	if len(buckets) == 0 {
+		return nil
+	}
+	stmt, err := tx.Prepare(`
+		INSERT INTO traffic_usage(bucket,source_ip,inbound_user,upload,download) VALUES(?,?,?,?,?)
+		ON CONFLICT(bucket,source_ip,inbound_user) DO UPDATE SET
+			upload=traffic_usage.upload+excluded.upload, download=traffic_usage.download+excluded.download`)
+	if err != nil {
+		return err
+	}
+	defer stmt.Close()
+	for key, bucket := range buckets {
+		if len(key) == len(time.DateOnly) {
+			key += "T00:00"
+		}
+		if key < before || key <= through {
+			continue
+		}
+		for ip, users := range bucket {
+			for user, usage := range users {
+				if _, err := stmt.Exec(key, ip, user, usage.Upload, usage.Download); err != nil {
+					return err
+				}
+			}
+		}
+	}
+	return nil
+}
+
+func writeTrafficCheckpoint(tx *sql.Tx, snapshot trafficState) error {
+	payload, err := json.Marshal(snapshot)
+	if err != nil {
+		return err
+	}
+	_, err = tx.Exec(`
+		INSERT INTO app_state(key,value) VALUES(?,?)
+		ON CONFLICT(key) DO UPDATE SET value=excluded.value`, stateTrafficCheckpoint, payload)
+	return err
+}
 
 func (s *Service) saveTraffic() {
 	if s.traffic == nil {
@@ -19,39 +140,23 @@ func (s *Service) saveTraffic() {
 func (c *trafficCollector) save(at time.Time) error {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	// 即使没有新流量，也按保留期限清理历史。
-	c.pruneExpired(at.In(c.location))
-	if !c.dirty {
-		return c.saveDetails(at)
-	}
-	snapshot, payload, err := c.compactSnapshot(at, c.policy.summaryBudget())
-	if err == nil {
-		err = c.store.put(stateTraffic, payload)
-	}
+	first := c.policy.currentMonth(at.In(c.location)).AddDate(0, 1-c.policy.retentionMonths, 0)
+	cutoff := c.policy.start.at(first).Format(trafficKeyLayout)
+	err := c.saveSummary(cutoff)
 	c.storageError = err != nil
-	if err == nil {
-		c.state.Days = snapshot.Days
-		c.state.PrunedThrough = snapshot.PrunedThrough
-		c.state.SampledAt = snapshot.SampledAt
-		c.dirty = false
-		return c.saveDetails(at)
+	if err != nil {
+		return err
 	}
-	return err
+	return c.saveDetails(at)
 }
 
-func (c *trafficCollector) pruneExpired(now time.Time) {
-	firstMonth := c.policy.currentMonth(now).AddDate(0, 1-c.policy.retentionMonths, 0)
-	cutoff := c.policy.start.at(firstMonth).Format(trafficKeyLayout)
-	for key := range c.state.Days {
-		if key < cutoff {
-			delete(c.state.Days, key)
-			c.state.PrunedThrough = max(c.state.PrunedThrough, key)
-			c.dirty = true
-		}
+func (c *trafficCollector) saveSummary(cutoff string) error {
+	if err := c.applySummaryBudget(cutoff); err != nil {
+		return err
 	}
-}
-
-func (c *trafficCollector) compactSnapshot(at time.Time, budget int) (trafficState, []byte, error) {
+	if !c.dirty && c.prunedBefore == cutoff {
+		return nil
+	}
 	snapshot := c.state
 	if !c.lastSampleAt.IsZero() {
 		checkpoint := c.lastSampleAt.UTC()
@@ -59,48 +164,172 @@ func (c *trafficCollector) compactSnapshot(at time.Time, budget int) (trafficSta
 	}
 	baselines, err := json.Marshal(snapshot.Active)
 	if err != nil {
-		return snapshot, nil, err
+		return err
 	}
-	if len(baselines) > budget/4 {
-		// 高并发时限制磁盘上的连接基线，重启后从采样时间重新建立缺失的基线。
+	if len(baselines) > c.policy.maxBytes/4 {
+		// 高并发时保存时间检查点，重启后重新建立缺失的基线。
 		snapshot.Active = nil
-		if snapshot.SampledAt == nil {
-			checkpoint := at.UTC()
-			snapshot.SampledAt = &checkpoint
+	}
+	for {
+		next, err := c.writeSummary(snapshot, cutoff)
+		if err == nil {
+			c.state.PrunedThrough, c.state.SampledAt = next.PrunedThrough, next.SampledAt
+			clear(c.pending)
+			c.dirty = false
+			c.prunedBefore = cutoff
+			return nil
 		}
+		if !sqliteFull(err) {
+			return err
+		}
+		removed, trimErr := evictOldestTraffic(c.store.db)
+		if trimErr != nil {
+			return errors.Join(err, trimErr)
+		}
+		if removed {
+			continue
+		}
+		oldest, trimErr := c.oldestSummary(cutoff, snapshot.PrunedThrough, true)
+		if trimErr != nil || oldest == "" {
+			return errors.Join(err, trimErr)
+		}
+		snapshot.PrunedThrough = oldest
 	}
-	payload, err := json.Marshal(snapshot)
-	if err != nil || len(payload) <= budget {
-		return snapshot, payload, err
-	}
+}
 
-	keys := make([]string, 0, len(snapshot.Days))
-	snapshot.Days = make(map[string]trafficDay, len(c.state.Days))
-	for key, bucket := range c.state.Days {
-		keys = append(keys, key)
-		snapshot.Days[key] = bucket
+func (c *trafficCollector) writeSummary(snapshot trafficState, cutoff string) (trafficState, error) {
+	tx, err := c.store.db.Begin()
+	if err != nil {
+		return snapshot, err
 	}
-	sort.Strings(keys)
-	// 为新的淘汰边界预留空间，避免每删一段就重编码整个文件。
-	remaining := len(payload) + 1
-	if snapshot.PrunedThrough == "" {
-		remaining += len(`,"prunedThrough":"2006-01-02T15:04"`)
+	defer tx.Rollback()
+	var expired string
+	if err := tx.QueryRow("SELECT coalesce(max(bucket),'') FROM traffic_usage WHERE bucket<?", cutoff).Scan(&expired); err != nil {
+		return snapshot, err
 	}
-	for _, key := range keys {
-		bucket, err := json.Marshal(snapshot.Days[key])
-		if err != nil {
-			return snapshot, nil, err
+	snapshot.PrunedThrough = max(snapshot.PrunedThrough, expired)
+	for key := range c.pending {
+		if key < cutoff {
+			snapshot.PrunedThrough = max(snapshot.PrunedThrough, key)
 		}
-		delete(snapshot.Days, key)
-		snapshot.PrunedThrough = max(snapshot.PrunedThrough, key)
-		remaining -= len(bucket) + len(key) + 4
-		if remaining <= budget {
+	}
+	if _, err := tx.Exec("DELETE FROM traffic_usage WHERE bucket<=?", snapshot.PrunedThrough); err != nil {
+		return snapshot, err
+	}
+	if err := writeTrafficBuckets(tx, c.pending, cutoff, snapshot.PrunedThrough); err != nil {
+		return snapshot, err
+	}
+	if !snapshot.StartedAt.IsZero() {
+		if err := writeTrafficCheckpoint(tx, snapshot); err != nil {
+			return snapshot, err
+		}
+	}
+	return snapshot, tx.Commit()
+}
+
+func (c *trafficCollector) oldestSummary(cutoff, through string, includePending bool) (string, error) {
+	var oldest string
+	err := c.store.db.QueryRow(`
+		SELECT coalesce(min(bucket),'') FROM traffic_usage WHERE bucket>=? AND bucket>?`, cutoff, through).Scan(&oldest)
+	if includePending {
+		for key := range c.pending {
+			if key >= cutoff && key > through && (oldest == "" || key < oldest) {
+				oldest = key
+			}
+		}
+	}
+	return oldest, err
+}
+
+func (c *trafficCollector) applySummaryBudget(cutoff string) error {
+	if c.dbLimit == c.policy.maxBytes {
+		return nil
+	}
+	var pageSize, pages int
+	db := c.store.db
+	if err := db.QueryRow("PRAGMA page_size").Scan(&pageSize); err != nil {
+		return err
+	}
+	maxPages := c.policy.maxBytes / pageSize
+	for {
+		if err := db.QueryRow("PRAGMA page_count").Scan(&pages); err != nil {
+			return err
+		}
+		if pages <= maxPages {
 			break
 		}
+		// 缩小上限时先清理过期汇总，再淘汰连接明细和仍在保留期内的汇总。
+		if c.prunedBefore != cutoff {
+			if err := c.trimStoredSummary(cutoff, false); err != nil {
+				return err
+			}
+			c.prunedBefore = cutoff
+			continue
+		}
+		removed, err := evictOldestTraffic(db)
+		if err != nil {
+			return err
+		}
+		if removed {
+			continue
+		}
+		oldest, err := c.oldestSummary(cutoff, c.state.PrunedThrough, false)
+		if err != nil {
+			return err
+		}
+		if oldest == "" {
+			return errors.New("无法将数据库缩小到流量存储上限")
+		}
+		if err := c.trimStoredSummary(oldest, true); err != nil {
+			return err
+		}
 	}
-	payload, err = json.Marshal(snapshot)
-	if err == nil && len(payload) > budget {
-		err = errors.New("流量历史元数据超过文件大小上限")
+	if err := db.QueryRow(fmt.Sprintf("PRAGMA max_page_count=%d", maxPages)).Scan(&pages); err != nil {
+		return err
 	}
-	return snapshot, payload, err
+	if pages != maxPages {
+		return errors.New("无法设置流量存储上限")
+	}
+	c.dbLimit = c.policy.maxBytes
+	return nil
+}
+
+func (c *trafficCollector) trimStoredSummary(boundary string, inclusive bool) error {
+	tx, err := c.store.db.Begin()
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	operator := "<"
+	if inclusive {
+		operator = "<="
+	}
+	var last string
+	if err := tx.QueryRow("SELECT coalesce(max(bucket),'') FROM traffic_usage WHERE bucket"+operator+"?", boundary).Scan(&last); err != nil {
+		return err
+	}
+	if last == "" {
+		return nil
+	}
+	if _, err := tx.Exec("DELETE FROM traffic_usage WHERE bucket<=?", last); err != nil {
+		return err
+	}
+	// 保留数据库中的检查点，避免将尚未提交的采样标记成已保存。
+	var snapshot trafficState
+	var payload []byte
+	if err := tx.QueryRow("SELECT value FROM app_state WHERE key=?", stateTrafficCheckpoint).Scan(&payload); err != nil {
+		return err
+	}
+	if err := json.Unmarshal(payload, &snapshot); err != nil {
+		return err
+	}
+	snapshot.PrunedThrough = max(snapshot.PrunedThrough, last)
+	if err := writeTrafficCheckpoint(tx, snapshot); err != nil {
+		return err
+	}
+	if err := tx.Commit(); err != nil {
+		return err
+	}
+	c.state.PrunedThrough = snapshot.PrunedThrough
+	return nil
 }

@@ -75,6 +75,76 @@ func TestBackendDatabaseMigratesSubscriptionAndVersionWithoutOverwritingYAML(t *
 	}
 }
 
+func TestBackendMigratesV130RowsWithoutReimportingOldBlobs(t *testing.T) {
+	dir := t.TempDir()
+	store := testStateStore(t, dir)
+	legacySubscriptions := `[{"id":"config-old","name":"已保存","url":"https://example.test/sub","enabled":true,"syncInterval":"45m","lastSyncTrigger":"auto","status":"active"}]`
+	legacyUsage := `{"startedAt":"2026-12-01T00:00:00Z","sampledAt":"2026-12-04T12:00:00Z",
+		"days":{"2026-12-03":{"192.0.2.1":{"alice":{"upload":15,"download":60}}}},
+		"active":{"stream":{"upload":100,"download":250}}}`
+	if err := store.put(stateSubscriptions, []byte(legacySubscriptions)); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.put(stateTraffic, []byte(legacyUsage)); err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(dir, "traffic-history.json")
+	now := time.Date(2026, 12, 4, 12, 1, 0, 0, time.UTC)
+	subscriptionPath := filepath.Join(dir, "subscriptions.json")
+	items, err := store.loadSubscriptions(subscriptionPath)
+	if err != nil || len(items) != 1 || items[0].Name != "已保存" || !items[0].AutoSync || items[0].LastSyncTrigger != "auto" {
+		t.Fatalf("订阅迁移错误：%+v，%v", items, err)
+	}
+	items[0].Name = "已更新"
+	if err := store.saveSubscriptions(items[0]); err != nil {
+		t.Fatal(err)
+	}
+	c, err := loadTrafficCollector(store, path, time.UTC, defaultTrafficPolicy(1))
+	if err != nil {
+		t.Fatal(err)
+	}
+	stream := trafficConnection{ID: "stream", Start: now.Add(-time.Hour)}
+	stream.Metadata.SourceIP, stream.Metadata.InboundUser = "192.0.2.1", "alice"
+	stream.Upload, stream.Download = 120, 290
+	c.record(now, []trafficConnection{stream})
+	if _, err := store.db.Exec(`CREATE TRIGGER reject_checkpoint BEFORE UPDATE ON app_state
+		WHEN NEW.key='traffic-checkpoint' BEGIN SELECT raise(ABORT, 'test checkpoint failure'); END`); err != nil {
+		t.Fatal(err)
+	}
+	if err := c.save(now); err == nil {
+		t.Fatal("写入检查点失败时应回滚该批汇总")
+	}
+	if _, err := store.db.Exec("DROP TRIGGER reject_checkpoint"); err != nil {
+		t.Fatal(err)
+	}
+	for range 2 {
+		if err := c.save(now); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	reopened := testStateStore(t, dir)
+	items, err = reopened.loadSubscriptions(subscriptionPath)
+	if err != nil || len(items) != 1 || items[0].Name != "已更新" {
+		t.Fatalf("重启后订阅恢复错误：%+v，%v", items, err)
+	}
+	c, err = loadTrafficCollector(reopened, path, time.UTC, defaultTrafficPolicy(1))
+	if err != nil {
+		t.Fatal(err)
+	}
+	report, err := c.report(now, "", true, false)
+	if err != nil || len(report.Items) != 1 || report.Items[0].Name != "alice" || len(report.Timeline) != 2 ||
+		report.Totals.Upload != 35 || report.Totals.Download != 100 || report.Timeline[0].Download != 60 ||
+		report.Timeline[1].Download != 40 || report.DatabaseBytes <= 0 {
+		t.Fatalf("重启后历史合计或日期分布错误：%+v，%v", report, err)
+	}
+	for _, key := range []string{stateTraffic, stateSubscriptions} {
+		if _, found, err := reopened.get(key); err != nil || found {
+			t.Fatalf("迁移后仍有旧格式记录 %s：%v", key, err)
+		}
+	}
+}
+
 func TestBackendDatabaseRestoresBoundedLogsAndHashedSessions(t *testing.T) {
 	dir := t.TempDir()
 	cfg := Config{DataDir: dir, AppConfigPath: filepath.Join(dir, "graydeck.yaml")}

@@ -53,7 +53,6 @@ type trafficState struct {
 	StartedAt     time.Time                     `json:"startedAt"`
 	SampledAt     *time.Time                    `json:"sampledAt,omitempty"`
 	PrunedThrough string                        `json:"prunedThrough,omitempty"`
-	Days          map[string]trafficDay         `json:"days"`
 	Active        map[string]model.TrafficBytes `json:"active,omitempty"`
 }
 
@@ -66,6 +65,9 @@ type trafficCollector struct {
 	policy       trafficPolicy
 	client       *http.Client
 	state        trafficState
+	pending      map[string]trafficDay
+	dbLimit      int
+	prunedBefore string
 	details      *trafficDetailStore
 	lastSampleAt time.Time
 	newSince     time.Time
@@ -91,6 +93,7 @@ func loadTrafficCollector(store *stateStore, path string, location *time.Locatio
 		store:    store,
 		location: location,
 		policy:   policy,
+		pending:  make(map[string]trafficDay),
 		client: &http.Client{
 			Timeout: 2 * time.Second,
 			CheckRedirect: func(*http.Request, []*http.Request) error {
@@ -98,36 +101,14 @@ func loadTrafficCollector(store *stateStore, path string, location *time.Locatio
 			},
 		},
 	}
-	content, found, err := store.get(stateTraffic)
+	state, err := store.loadTrafficState(path)
 	if err != nil {
 		return nil, err
 	}
-	if !found {
-		content, err = os.ReadFile(path)
-	}
-	if err == nil {
-		if err := json.Unmarshal(content, &collector.state); err != nil {
-			return nil, err
-		}
-		if collector.state.StartedAt.IsZero() {
-			return nil, errors.New("历史文件缺少采集起始时间")
-		}
-		collector.newSince = collector.state.StartedAt
-		if collector.state.SampledAt != nil {
-			collector.newSince = *collector.state.SampledAt
-		}
-		for key, bucket := range collector.state.Days {
-			if len(key) == len(time.DateOnly) {
-				collector.state.Days[key+"T00:00"] = bucket
-				delete(collector.state.Days, key)
-			}
-		}
-		collector.dirty = !found || len(content) > policy.summaryBudget()
-	} else if !errors.Is(err, os.ErrNotExist) {
-		return nil, err
-	}
-	if collector.state.Days == nil {
-		collector.state.Days = make(map[string]trafficDay)
+	collector.state = state
+	collector.newSince = state.StartedAt
+	if state.SampledAt != nil {
+		collector.newSince = *state.SampledAt
 	}
 	if collector.state.Active == nil {
 		collector.state.Active = make(map[string]model.TrafficBytes)
@@ -275,7 +256,7 @@ func (c *trafficCollector) record(at time.Time, connections []trafficConnection)
 			c.details.observe(at, conn, ip, latest, delta)
 		}
 		if delta != (model.TrafficBytes{}) {
-			c.addUsage(bucket, ip, conn.Metadata.InboundUser, delta)
+			c.addUsage(bucket, ip, detailText(conn.Metadata.InboundUser), delta)
 		}
 	}
 	for id := range c.state.Active {
@@ -297,10 +278,10 @@ func trafficIP(raw string) string {
 }
 
 func (c *trafficCollector) addUsage(day, ip, user string, delta model.TrafficBytes) {
-	if c.state.Days[day] == nil {
-		c.state.Days[day] = make(trafficDay)
+	if c.pending[day] == nil {
+		c.pending[day] = make(trafficDay)
 	}
-	bucket := c.state.Days[day]
+	bucket := c.pending[day]
 	if bucket[ip] == nil {
 		bucket[ip] = make(map[string]model.TrafficBytes)
 	}
@@ -308,4 +289,5 @@ func (c *trafficCollector) addUsage(day, ip, user string, delta model.TrafficByt
 	total.Upload += delta.Upload
 	total.Download += delta.Download
 	bucket[ip][user] = total
+	c.dirty = true
 }

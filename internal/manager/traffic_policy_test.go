@@ -107,7 +107,7 @@ func TestTrafficRetentionPrunesExpiredLegacyDaysWithoutNewSamples(t *testing.T) 
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(reloaded.state.Days) != 2 || reloaded.state.PrunedThrough != "2026-04-30T00:00" {
+	if len(reloaded.pending) != 0 || reloaded.state.PrunedThrough != "2026-04-30T00:00" {
 		t.Fatalf("历史期限清理不正确：%+v", reloaded.state)
 	}
 	report, err := reloaded.report(at, "2026-05-01", false, false)
@@ -119,10 +119,10 @@ func TestTrafficRetentionPrunesExpiredLegacyDaysWithoutNewSamples(t *testing.T) 
 	}
 }
 
-func TestTrafficFileCapEvictsOldestBucketsAndMarksPartialPeriod(t *testing.T) {
+func TestTrafficDatabaseCapEvictsOldestBucketsAndMarksPartialPeriod(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "traffic-history.json")
 	policy := defaultTrafficPolicy(1)
-	policy.maxBytes = 1000
+	policy.maxBytes = trafficMiB
 	collector, err := openTrafficCollector(t, path, time.UTC, policy)
 	if err != nil {
 		t.Fatal(err)
@@ -131,17 +131,16 @@ func TestTrafficFileCapEvictsOldestBucketsAndMarksPartialPeriod(t *testing.T) {
 	collector.record(at.AddDate(0, -2, 0), nil)
 	for index := 1; index <= 4; index++ {
 		key := fmt.Sprintf("2026-06-%02dT00:00", index)
-		collector.state.Days[key] = trafficDay{"192.0.2.1": {strings.Repeat("u", 220): {Download: uint64(index)}}}
+		for user := 0; user < 1300; user++ {
+			collector.addUsage(key, "192.0.2.1", fmt.Sprintf("%s%04d", strings.Repeat("u", 220), user), model.TrafficBytes{Download: 1})
+		}
 	}
 	if err := collector.save(at); err != nil {
 		t.Fatal(err)
 	}
-	content, found, err := collector.store.get(stateTraffic)
-	if err != nil || !found {
-		t.Fatalf("SQLite 缺少流量汇总：%v", err)
-	}
-	if len(content) > policy.maxBytes {
-		t.Fatalf("文件写入突破上限：%d", len(content))
+	info, err := os.Stat(filepath.Join(filepath.Dir(path), stateDBName))
+	if err != nil || info.Size() > int64(policy.maxBytes) {
+		t.Fatalf("SQLite 数据库突破上限：%v，%v", info, err)
 	}
 	if _, err := os.Stat(path); !errors.Is(err, os.ErrNotExist) {
 		t.Fatalf("保存后不应新建旧版汇总文件：%v", err)
@@ -151,7 +150,9 @@ func TestTrafficFileCapEvictsOldestBucketsAndMarksPartialPeriod(t *testing.T) {
 		t.Fatal(err)
 	}
 	report, err := reloaded.report(at, "", true, false)
-	if err != nil || !report.Period.Partial || len(report.Periods) != 1 || report.Totals.Download != 7 {
+	if err != nil || !report.Period.Partial || len(report.Timeline) == 0 ||
+		len(report.Timeline) >= 4 || report.Timeline[len(report.Timeline)-1].Key != "2026-06-04" ||
+		report.Totals.Download != uint64(len(report.Timeline)*1300) {
 		t.Fatalf("超限后未优先保留最近的记录：%+v，%v", report, err)
 	}
 }
@@ -159,24 +160,24 @@ func TestTrafficFileCapEvictsOldestBucketsAndMarksPartialPeriod(t *testing.T) {
 func TestTrafficOversizedBaselinesCannotRecountOldConnections(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "traffic-history.json")
 	policy := defaultTrafficPolicy(1)
-	policy.maxBytes = 1000
+	policy.maxBytes = trafficMiB
 	collector, err := openTrafficCollector(t, path, time.UTC, policy)
 	if err != nil {
 		t.Fatal(err)
 	}
 	at := time.Date(2026, 7, 15, 12, 0, 0, 0, time.UTC)
 	collector.record(at.Add(-time.Minute), nil)
-	connections := make([]trafficConnection, 15)
+	connections := make([]trafficConnection, 1600)
 	for index := range connections {
 		connections[index] = trafficConnection{
-			ID: fmt.Sprintf("connection-%02d", index), Start: at.Add(-time.Second), TrafficBytes: model.TrafficBytes{Download: 10},
+			ID: fmt.Sprintf("%s%04d", strings.Repeat("c", 150), index), Start: at.Add(-time.Second), TrafficBytes: model.TrafficBytes{Download: 10},
 		}
 	}
 	collector.record(at, connections)
 	if err := collector.save(at); err != nil {
 		t.Fatal(err)
 	}
-	content, found, err := collector.store.get(stateTraffic)
+	content, found, err := collector.store.get(stateTrafficCheckpoint)
 	if err != nil || !found {
 		t.Fatalf("SQLite 缺少流量汇总：%v", err)
 	}
@@ -193,7 +194,7 @@ func TestTrafficOversizedBaselinesCannotRecountOldConnections(t *testing.T) {
 	connections[0].Download = 20
 	reloaded.record(at.Add(2*time.Second), connections)
 	report, err := reloaded.report(at.Add(2*time.Second), "", false, true)
-	if err != nil || report.Totals.Download != 160 {
+	if err != nil || report.Totals.Download != uint64(len(connections)*10+10) {
 		t.Fatalf("重启后已累计流量被重复计数：%+v，%v", report, err)
 	}
 }

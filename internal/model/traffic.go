@@ -21,20 +21,22 @@ type TrafficPeriod struct {
 }
 
 type TrafficReport struct {
-	CurrentPeriod string          `json:"currentPeriod"`
-	Period        TrafficPeriod   `json:"period"`
-	Periods       []TrafficPeriod `json:"periods"`
-	CycleStart    string          `json:"cycleStart"`
-	CycleEnd      string          `json:"cycleEnd"`
-	PeriodOpen    bool            `json:"periodOpen"`
-	Retention     int             `json:"retentionMonths"`
-	MaxSizeMiB    int             `json:"maxSizeMiB"`
-	Timezone      string          `json:"timezone"`
-	Sampling      bool            `json:"sampling"`
-	LastSampleAt  string          `json:"lastSampleAt"`
-	StorageError  bool            `json:"storageError"`
-	Totals        TrafficBytes    `json:"totals"`
-	Items         []TrafficRow    `json:"items"`
+	CurrentPeriod string               `json:"currentPeriod"`
+	Period        TrafficPeriod        `json:"period"`
+	Periods       []TrafficPeriod      `json:"periods"`
+	CycleStart    string               `json:"cycleStart"`
+	CycleEnd      string               `json:"cycleEnd"`
+	PeriodOpen    bool                 `json:"periodOpen"`
+	Retention     int                  `json:"retentionMonths"`
+	MaxSizeMiB    int                  `json:"maxSizeMiB"`
+	DatabaseBytes int64                `json:"databaseBytes"`
+	Timezone      string               `json:"timezone"`
+	Sampling      bool                 `json:"sampling"`
+	LastSampleAt  string               `json:"lastSampleAt"`
+	StorageError  bool                 `json:"storageError"`
+	Totals        TrafficBytes         `json:"totals"`
+	Items         []TrafficRow         `json:"items"`
+	Timeline      []TrafficAnalysisRow `json:"timeline"`
 }
 
 type TrafficConnectionDetail struct {
@@ -79,9 +81,12 @@ type TrafficAccessRow struct {
 }
 
 type TrafficAnalysisReport struct {
-	Totals    TrafficBytes         `json:"totals"`
-	Timeline  []TrafficAnalysisRow `json:"timeline"`
-	Protocols []TrafficAnalysisRow `json:"protocols"`
-	Targets   []TrafficAnalysisRow `json:"targets"`
-	Accesses  []TrafficAccessRow   `json:"accesses"`
+	Disabled     bool                 `json:"disabled"`
+	StorageError bool                 `json:"storageError"`
+	Totals       TrafficBytes         `json:"totals"`
+	Timeline     []TrafficAnalysisRow `json:"timeline"`
+	Protocols    []TrafficAnalysisRow `json:"protocols"`
+	Targets      []TrafficAnalysisRow `json:"targets"`
+	Nodes        []TrafficAnalysisRow `json:"nodes"`
+	Accesses     []TrafficAccessRow   `json:"accesses"`
 }

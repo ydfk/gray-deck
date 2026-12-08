@@ -1,0 +1,222 @@
+:is(.dashboard-shell, .login-shell) {
+  --color-black: #172522;
+  --color-text-secondary: #475b54;
+  --color-text-tertiary: #526660;
+  --color-border: #dce5df;
+  --color-focus: #287b68;
+  --surface-muted: #edf2ef;
+  --shadow-card: 0 0 0 1px #dce5df, 0 2px 6px rgb(29 53 43 / 5%);
+  --shadow-ring: 0 0 0 1px #dce5df;
+  --shadow-soft: 0 0 0 1px #dce5df, 0 2px 3px rgb(29 53 43 / 5%);
+  --workspace-bg: #f3f6f2;
+  --ink-green: #245b4d;
+  --traffic-download: #287c6b;
+  --traffic-upload: #86bd8c;
+  color: var(--color-black);
+  background: var(--workspace-bg);
+}
+
+.dashboard-shell {
+  min-height: 100vh;
+  display: grid;
+  grid-template-columns: 200px minmax(0, 1fr);
+}
+
+.app-rail {
+  position: sticky;
+  top: 0;
+  align-self: start;
+  min-height: 100vh;
+  padding: 25px 17px;
+  background: #132822;
+  color: #f2f8f3;
+}
+
+.app-brand {
+  display: flex;
+  align-items: center;
+  gap: 11px;
+  padding: 3px 8px 25px;
+  border-bottom: 1px solid #365047;
+  font-size: 1.25rem;
+  font-weight: 650;
+  letter-spacing: -0.035em;
+}
+
+.app-brand img {
+  border-radius: 8px;
+  background: #f2f8f3;
+}
+
+.app-navigation {
+  display: grid;
+  gap: 4px;
+  margin-top: 20px;
+}
+
+.app-navigation a {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  min-height: 43px;
+  padding: 0 11px;
+  border: 1px solid transparent;
+  border-radius: 7px;
+  color: #cad9d0;
+  font-size: 0.93rem;
+  font-weight: 550;
+}
+
+.app-navigation a::before {
+  content: '';
+  width: 5px;
+  height: 5px;
+  border-radius: 50%;
+  background: #6a877a;
+  flex: 0 0 5px;
+}
+
+.app-navigation a:hover,
+.app-navigation a[aria-current="page"] {
+  color: #f7fbf8;
+  background: #29463c;
+  border-color: #395a4e;
+}
+
+.app-navigation a[aria-current="page"]::before {
+  background: #a2d8a7;
+}
+
+.app-workspace,
+.workspace-content,
+.workspace-content .panel {
+  min-width: 0;
+}
+
+.app-toolbar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px 26px;
+  min-height: 76px;
+  padding: 12px clamp(20px, 3.1vw, 48px);
+  border-bottom: 1px solid var(--color-border);
+  background: #fafcf9;
+}
+
+.app-toolbar h1 {
+  margin: 0;
+  font-size: clamp(1.35rem, 2.3vw, 1.85rem);
+  line-height: 1.2;
+  letter-spacing: -0.03em;
+}
+
+.app-toolbar-actions {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+}
+
+.app-toolbar .auth-user {
+  max-width: 20ch;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+
+.workspace-content {
+  width: min(100%, 1600px);
+  margin-inline: auto;
+  padding: 24px clamp(20px, 3.1vw, 48px) 40px;
+}
+
+.workspace-content .panel-title {
+  font-size: 1.22rem;
+  letter-spacing: -0.015em;
+}
+
+.dashboard-shell :is(button, input, textarea, a, select):focus-visible {
+  outline: 2px solid var(--color-focus);
+  outline-offset: 2px;
+  box-shadow: none;
+}
+
+.app-rail :is(a, button):focus-visible {
+  outline-color: #b2dfb4;
+}
+
+.dashboard-shell ::selection {
+  color: #122b24;
+  background: #bfdfcc;
+}
+
+@media (max-width: 900px) {
+  .dashboard-shell {
+    grid-template-columns: 156px minmax(0, 1fr);
+  }
+}
+
+@media (max-width: 680px) {
+  .dashboard-shell {
+    display: block;
+  }
+
+  .app-rail {
+    position: static;
+    min-height: auto;
+    padding: 12px 12px 8px;
+  }
+
+  .app-brand {
+    width: fit-content;
+    padding: 0 3px 6px;
+    border-bottom: 0;
+  }
+
+  .app-brand img {
+    width: 29px;
+    height: 29px;
+  }
+
+  .app-navigation {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 4px;
+    margin-top: 5px;
+  }
+
+  .app-navigation a {
+    justify-content: center;
+    flex: 1 1 auto;
+    min-height: 39px;
+    padding: 0 6px;
+    font-size: 0.79rem;
+  }
+
+  .app-navigation a::before {
+    display: none;
+  }
+
+  .app-toolbar {
+    min-height: 54px;
+    padding: 8px 12px;
+  }
+
+  .app-toolbar-actions {
+    gap: 6px;
+    flex-wrap: wrap;
+    justify-content: flex-end;
+  }
+
+  .app-toolbar .auth-user {
+    display: none;
+  }
+
+  .app-toolbar .secondary-pill {
+    padding-inline: 9px;
+  }
+
+  .workspace-content {
+    padding: 16px 12px 28px;
+  }
+}

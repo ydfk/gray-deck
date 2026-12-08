@@ -52,11 +52,18 @@ func (c *trafficCollector) report(at time.Time, selected string, byUser, coreRun
 		report.Periods = append(report.Periods, period)
 		if period.ID == selected {
 			report.Period = period
-			report.Items, report.Totals = c.usage(startKey, endKey, byUser)
+			var err error
+			report.Items, report.Timeline, report.Totals, err = c.usage(startKey, endKey, byUser)
+			if err != nil {
+				return model.TrafficReport{}, err
+			}
 		}
 	}
 	if report.Period.Start == "" {
 		return model.TrafficReport{}, ErrTrafficPeriod
+	}
+	if err := c.store.db.QueryRow("SELECT page_count*page_size FROM pragma_page_count(),pragma_page_size()").Scan(&report.DatabaseBytes); err != nil {
+		return model.TrafficReport{}, err
 	}
 	return report, nil
 }
@@ -88,22 +95,22 @@ func subjectForTraffic(ip, user string, byUser bool) trafficSubject {
 	}
 }
 
-func (c *trafficCollector) usage(start, end string, byUser bool) ([]model.TrafficRow, model.TrafficBytes) {
+func (c *trafficCollector) usage(start, end string, byUser bool) ([]model.TrafficRow, []model.TrafficAnalysisRow, model.TrafficBytes, error) {
 	grouped := make(map[trafficSubject]model.TrafficBytes)
-	var totals model.TrafficBytes
-	for key, bucket := range c.state.Days {
-		if key < start || key >= end {
+	days := make(map[string]model.TrafficBytes)
+	if err := c.readUsage(start, end, byUser, grouped, days); err != nil {
+		return nil, nil, model.TrafficBytes{}, err
+	}
+	for key, bucket := range c.pending {
+		if key < start || key >= end || key <= c.state.PrunedThrough {
 			continue
 		}
 		for ip, users := range bucket {
 			for user, usage := range users {
 				subject := subjectForTraffic(ip, user, byUser)
-				total := grouped[subject]
-				total.Upload += usage.Upload
-				total.Download += usage.Download
-				grouped[subject] = total
-				totals.Upload += usage.Upload
-				totals.Download += usage.Download
+				grouped[subject] = addTrafficBytes(grouped[subject], usage)
+				day := key[:len(time.DateOnly)]
+				days[day] = addTrafficBytes(days[day], usage)
 			}
 		}
 	}
@@ -121,5 +128,47 @@ func (c *trafficCollector) usage(start, end string, byUser bool) ([]model.Traffi
 		}
 		return a.Name < b.Name
 	})
-	return items, totals
+	timeline := make([]model.TrafficAnalysisRow, 0, len(days))
+	var totals model.TrafficBytes
+	for day, usage := range days {
+		timeline = append(timeline, model.TrafficAnalysisRow{Key: day, Label: day, TrafficBytes: usage})
+		totals = addTrafficBytes(totals, usage)
+	}
+	sort.Slice(timeline, func(i, j int) bool { return timeline[i].Key < timeline[j].Key })
+	return items, timeline, totals, nil
+}
+
+func (c *trafficCollector) readUsage(start, end string, byUser bool, grouped map[trafficSubject]model.TrafficBytes, days map[string]model.TrafficBytes) error {
+	user := "''"
+	if byUser {
+		user = "inbound_user"
+	}
+	rows, err := c.store.db.Query(`
+		SELECT 0, CASE WHEN `+user+`<>'' THEN '' ELSE source_ip END, `+user+`, sum(upload), sum(download)
+		FROM traffic_usage WHERE bucket>=? AND bucket<? GROUP BY 2,3
+		UNION ALL
+		SELECT 1, substr(bucket,1,10), '', sum(upload), sum(download)
+		FROM traffic_usage WHERE bucket>=? AND bucket<? GROUP BY 2`, start, end, start, end)
+	if err != nil {
+		return err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var timeline bool
+		var key, user string
+		var usage model.TrafficBytes
+		if err := rows.Scan(&timeline, &key, &user, &usage.Upload, &usage.Download); err != nil {
+			return err
+		}
+		if timeline {
+			days[key] = usage
+		} else {
+			grouped[subjectForTraffic(key, user, byUser)] = usage
+		}
+	}
+	return rows.Err()
+}
+
+func addTrafficBytes(a, b model.TrafficBytes) model.TrafficBytes {
+	return model.TrafficBytes{Upload: a.Upload + b.Upload, Download: a.Download + b.Download}
 }

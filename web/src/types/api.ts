@@ -76,6 +76,9 @@ export type TrafficBytes = {
   download: number;
 };
 
+export type TrafficGroup = "user" | "ip";
+export type TrafficSubject = TrafficBytes & { kind: "user" | "ip" | "unknown"; name: string };
+
 type TrafficPeriod = {
   id: string;
   start: string;
@@ -92,12 +95,14 @@ export type TrafficReport = {
   periodOpen: boolean;
   retentionMonths: number;
   maxSizeMiB: number;
+  databaseBytes: number;
   timezone: string;
   sampling: boolean;
   lastSampleAt: string;
   storageError: boolean;
   totals: TrafficBytes;
-  items: (TrafficBytes & { kind: "user" | "ip" | "unknown"; name: string })[];
+  items: TrafficSubject[];
+  timeline: TrafficAnalysisRow[];
 };
 
 export type TrafficConnection = TrafficBytes & {
@@ -133,9 +138,12 @@ export type TrafficAnalysisRow = TrafficBytes & {
 };
 
 export type TrafficAnalysisReport = {
+  disabled: boolean;
+  storageError: boolean;
   totals: TrafficBytes;
   timeline: TrafficAnalysisRow[];
   protocols: TrafficAnalysisRow[];
   targets: TrafficAnalysisRow[];
+  nodes: TrafficAnalysisRow[];
   accesses: (TrafficBytes & { connection: TrafficConnection; first: string; last: string })[];
 };

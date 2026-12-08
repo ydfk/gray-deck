@@ -5,6 +5,7 @@ import { useSubscriptions, useSystemStatus } from "@/api/queries";
 import { useI18n } from "@/i18n/I18nProvider";
 import type { RuntimeConfigPreview, SubscriptionPreview, SystemStatus } from "@/types/api";
 import { ArtifactUpdateDialog } from "@/ui/components/ArtifactUpdateDialog";
+import { ConsoleSummary } from "@/ui/components/ConsoleSummary";
 import { Panel } from "@/ui/components/Panel";
 import { SubscriptionTable } from "@/ui/components/SubscriptionTable";
 
@@ -272,6 +273,8 @@ export function OverviewPage() {
 
   return (
     <div className="page-grid">
+      <ConsoleSummary status={systemStatus ? getRuntimeLabel(systemStatus.runtimeStatus) : undefined}
+        running={systemStatus?.runtimeStatus === "running"} subscriptions={subscriptionsQuery.data?.items} />
       {actionError ? <div className="status-notice status-notice-error">{actionError}</div> : null}
 
       <Panel

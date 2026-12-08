@@ -1,149 +1,121 @@
-import { keepPreviousData, useQuery } from '@tanstack/react-query'
-import { useState } from 'react'
-import { apiGet } from '@/api/client'
+import { useRef, useState } from 'react'
+import { useTrafficReport } from '@/api/queries'
 import { useI18n } from '@/i18n/I18nProvider'
-import type { TrafficReport } from '@/types/api'
-import { Panel } from '@/ui/components/Panel'
-import { TrafficConnections } from '@/ui/components/TrafficConnections'
+import type { MessageKey } from '@/i18n/messages'
+import type { TrafficGroup } from '@/types/api'
 import { TrafficAnalysis } from '@/ui/components/TrafficAnalysis'
+import { TrafficConnections } from '@/ui/components/TrafficConnections'
+import { TrafficSummary } from '@/ui/components/traffic/TrafficSummary'
+import { useTrafficFormatter } from '@/ui/components/traffic/format'
 
-const units = ['B', 'KiB', 'MiB', 'GiB', 'TiB', 'PiB', 'EiB']
-
-function displayBytes(bytes: number, numberFormat: Intl.NumberFormat) {
-  let unit = 0
-  while (bytes >= 1024 && unit < units.length - 1) {
-    bytes /= 1024
-    unit++
-  }
-  return `${numberFormat.format(bytes)} ${units[unit]}`
-}
+const views = {
+  summary: 'traffic.summary',
+  analysis: 'traffic.analysisTitle',
+  connections: 'traffic.connections',
+} satisfies Record<string, MessageKey>
+type View = keyof typeof views
 
 export function Component() {
-  const { locale, t } = useI18n()
+  const { t } = useI18n()
   const [period, setPeriod] = useState('')
-  const [group, setGroup] = useState<'user' | 'ip'>('user')
-  const [subject, setSubject] = useState('')
-  const query = useQuery({
-    queryKey: ['traffic', period, group],
-    queryFn: () => apiGet<TrafficReport>(`/api/traffic?${new URLSearchParams({ period, groupBy: group })}`),
-    placeholderData: keepPreviousData,
-    refetchInterval: 10_000,
-  })
-  const report = query.data
-  const numberFormat = new Intl.NumberFormat(locale, { maximumFractionDigits: 2 })
-  const bytes = (size: number) => displayBytes(size, numberFormat)
+  const [group, setGroup] = useState<TrafficGroup>('user')
+  const [view, setView] = useState<View>('summary')
+  const [selection, setSelection] = useState({ subject: '', day: '' })
+  const analysisButton = useRef<HTMLButtonElement>(null)
+  const query = useTrafficReport(period, group)
+  const periods = query.data
+  const report = query.isPlaceholderData ? undefined : query.data
+  const formatBytes = useTrafficFormatter()
+
+  function openAnalysis(subject: string, day: string) {
+    setSelection({ subject, day })
+    setView('analysis')
+    analysisButton.current?.focus()
+  }
 
   return (
-    <div className="page-grid traffic-page">
-      <Panel title={t('nav.traffic')} description={t('traffic.description')}>
+    <div className="traffic-workspace">
+      <div className="traffic-control-bar">
+        <div className="traffic-period-heading">
+          <strong>{report ? `${report.period.start} → ${report.period.end}` : t('traffic.period')}</strong>
+          {report ? (
+            <div className="traffic-period-meta">
+              <span className="traffic-status"><i data-running={report.sampling} />{t(report.sampling ? 'traffic.sampling' : 'traffic.pausedLabel')}</span>
+              {report.lastSampleAt ? <span>{t('traffic.sampledAt', { time: report.lastSampleAt })}</span> : null}
+              <span>{report.timezone}</span>
+            </div>
+          ) : null}
+        </div>
         <div className="traffic-filters">
           <label>
-            <span>{t('traffic.period')}</span>
-            <select className="table-input" value={period} onChange={(event) => setPeriod(event.target.value)}>
-              <option value="">
-                {t(report && !report.periodOpen ? 'traffic.latest' : 'traffic.current')}{report ? ` · ${report.currentPeriod}` : ''}
-              </option>
-              {report?.periods.filter((item) => item.id !== report.currentPeriod).map((item) => (
-                <option key={item.id} value={item.id}>{item.start} → {item.end}</option>
+            <span id="traffic-period-label">{t('traffic.period')}</span>
+            <select className="table-input" aria-labelledby="traffic-period-label" value={period} onChange={(event) => {
+              setPeriod(event.target.value)
+              setSelection({ subject: '', day: '' })
+            }}>
+              <option value="">{t(periods && !periods.periodOpen ? 'traffic.latest' : 'traffic.current')}</option>
+              {periods?.periods.filter((item) => item.id !== periods.currentPeriod).map((item) => (
+                <option key={item.id} value={item.id}>{item.start.slice(0, 10)} → {item.end.slice(0, 10)}</option>
               ))}
-              {period && !report?.periods.some((item) => item.id === period && item.id !== report.currentPeriod)
+              {period && !periods?.periods.some((item) => item.id === period && item.id !== periods.currentPeriod)
                 ? <option value={period}>{period}</option>
                 : null}
             </select>
           </label>
           <label>
-            <span>{t('traffic.group')}</span>
-            <select className="table-input" value={group} onChange={(event) => {
+            <span id="traffic-group-label">{t('traffic.group')}</span>
+            <select className="table-input" aria-labelledby="traffic-group-label" value={group} onChange={(event) => {
               setGroup(event.target.value === 'ip' ? 'ip' : 'user')
-              setSubject('')
+              setSelection({ subject: '', day: '' })
             }}>
-              <option value="user">{t('traffic.byUser')}</option>
-              <option value="ip">{t('traffic.byIP')}</option>
+              <option value="user">{t('traffic.user')}</option>
+              <option value="ip">{t('traffic.ip')}</option>
             </select>
           </label>
         </div>
+      </div>
 
-        {report ? (
-          <div>
-            <p className="body-copy">{t('traffic.cycle', { start: report.cycleStart, end: report.cycleEnd, timezone: report.timezone })}</p>
-            <p className="body-copy">{t('traffic.retention', { months: report.retentionMonths, size: report.maxSizeMiB })}</p>
-          </div>
-        ) : null}
+      <nav className="traffic-views" aria-label={t('nav.traffic')}>
+        {(Object.keys(views) as View[]).map((key) => (
+          <button key={key} type="button" ref={key === 'analysis' ? analysisButton : undefined}
+            aria-pressed={view === key} onClick={() => setView(key)}>{t(views[key])}</button>
+        ))}
+      </nav>
 
-        {query.isError ? (
-          <div className="status-notice status-notice-error" role="alert">
-            {t('traffic.loadFailed')}{' '}
-            <button type="button" className="secondary-pill" onClick={() => query.refetch()}>{t('traffic.retry')}</button>
-          </div>
-        ) : null}
-        {query.isPending || query.isPlaceholderData ? <p role="status">{t('common.loading')}</p> : null}
-
-        {report && !query.isPlaceholderData ? (
-          <>
-            {!report.sampling ? <p className="status-notice">{t('traffic.paused')}</p> : null}
-            {report.storageError ? <p className="status-notice status-notice-error" role="alert">{t('traffic.storageError')}</p> : null}
-            {report.period.partial ? <p className="status-notice">{t('traffic.partial')}</p> : null}
-            <div className="traffic-summary-heading">
-              <strong>{report.period.start} → {report.period.end}</strong>
-              {report.lastSampleAt ? <span>{t('traffic.sampledAt', { time: report.lastSampleAt })}</span> : null}
-            </div>
-            <dl className="traffic-totals">
-              <div><dt>{t('traffic.upload')}</dt><dd>{bytes(report.totals.upload)}</dd></div>
-              <div><dt>{t('traffic.download')}</dt><dd>{bytes(report.totals.download)}</dd></div>
-              <div><dt>{t('traffic.total')}</dt><dd>{bytes(report.totals.upload + report.totals.download)}</dd></div>
-            </dl>
-            {report.items.length === 0 ? (
-              <p className="body-copy">{t('traffic.empty')}</p>
-            ) : (
-              <div className="table-shell">
-                <table className="table traffic-table">
-                  <thead>
-                    <tr>
-                      <th scope="col">{t('traffic.subject')}</th>
-                      <th scope="col">{t('traffic.upload')}</th>
-                      <th scope="col">{t('traffic.download')}</th>
-                      <th scope="col" aria-sort="descending">{t('traffic.total')}</th>
-                    </tr>
-                  </thead>
-                  <tbody>
-                    {report.items.map((item) => (
-                      <tr key={`${item.kind}:${item.name}`}>
-                        <td>
-                          <a className="traffic-drilldown" href="#traffic-analysis" onClick={() => setSubject(`${item.kind}:${item.name}`)}>
-                            {item.name || t('traffic.unknown')}
-                          </a>
-                          {item.kind !== 'unknown' ? <div className="table-secondary">{t(`traffic.${item.kind}`)}</div> : null}
-                        </td>
-                        <td>{bytes(item.upload)}</td>
-                        <td>{bytes(item.download)}</td>
-                        <td>{bytes(item.upload + item.download)}</td>
-                      </tr>
-                    ))}
-                  </tbody>
-                </table>
-              </div>
-            )}
-          </>
-        ) : null}
-      </Panel>
-      {report && !query.isPlaceholderData ? (
-        <TrafficAnalysis
-          period={report.period.id}
-          group={group}
-          subjects={report.items}
-          selection={subject}
-          onSelect={setSubject}
-          formatBytes={bytes}
-        />
+      {query.isError ? (
+        <div className="status-notice status-notice-error" role="alert">
+          {t('traffic.loadFailed')}{' '}
+          <button type="button" className="secondary-pill" onClick={() => query.refetch()}>{t('traffic.retry')}</button>
+        </div>
       ) : null}
-      {report && !query.isPlaceholderData ? (
-        <TrafficConnections
-          key={`${report.period.id}:${group}`}
-          period={report.period.id}
-          group={group}
-          subjects={report.items}
-          formatBytes={bytes}
-        />
+      {query.isPending || query.isPlaceholderData ? <p className="traffic-loading" role="status">{t('common.loading')}</p> : null}
+      {report ? (
+        <>
+          {report.storageError ? <p className="status-notice status-notice-error" role="alert">{t('traffic.storageError')}</p> : null}
+          {report.period.partial ? <p className="status-notice">{t('traffic.partial')}</p> : null}
+          {view === 'summary' ? (
+            <TrafficSummary key={`${report.period.id}:${group}`} report={report} formatBytes={formatBytes}
+              onSubject={(subject) => openAnalysis(subject, '')} onDay={(day) => openAnalysis('', day)} />
+          ) : null}
+          {view === 'analysis' ? (
+            <TrafficAnalysis period={report.period.id} group={group} subjects={report.items}
+              selection={selection.subject} day={selection.day}
+              onSelect={(subject) => setSelection((current) => ({ ...current, subject }))}
+              onDay={(day) => setSelection((current) => ({ ...current, day }))} formatBytes={formatBytes} />
+          ) : null}
+          {view === 'connections' ? (
+            <TrafficConnections key={`${report.period.id}:${group}`} period={report.period.id}
+              group={group} subjects={report.items} formatBytes={formatBytes} />
+          ) : null}
+          <details className="traffic-policy">
+            <summary>{t('traffic.dataPolicy')}</summary>
+            <p>{t('traffic.description')}</p>
+            <p>{t('traffic.grouping')}</p>
+            <p>{t('traffic.cycle', { start: report.cycleStart, end: report.cycleEnd, timezone: report.timezone })}</p>
+            <p>{t('traffic.retention', { months: report.retentionMonths, size: report.maxSizeMiB })}</p>
+            <p>{t('traffic.databaseUsage', { used: formatBytes(report.databaseBytes), limit: formatBytes(report.maxSizeMiB * 1024 ** 2) })}</p>
+          </details>
+        </>
       ) : null}
     </div>
   )

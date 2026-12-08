@@ -3,7 +3,6 @@ package manager
 import (
 	"bufio"
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -232,7 +231,7 @@ func (s *Service) CreateSubscription(ctx context.Context, name, rawURL, syncInte
 		subscription.Enabled = true
 	}
 	s.subscriptions = append(s.subscriptions, subscription)
-	if err := s.saveSubscriptionsLocked(); err != nil {
+	if err := s.store.saveSubscriptions(subscription); err != nil {
 		s.subscriptions = s.subscriptions[:len(s.subscriptions)-1]
 		s.mu.Unlock()
 		s.appendLogf("保存配置文件失败：%s，%v", subscription.Name, err)
@@ -292,7 +291,7 @@ func (s *Service) UpdateSubscription(ctx context.Context, id, name, rawURL, sync
 		return model.Subscription{}, errors.New("配置文件不存在")
 	}
 
-	if err := s.saveSubscriptionsLocked(); err != nil {
+	if err := s.store.saveSubscriptions(*edited); err != nil {
 		*edited = original
 		s.mu.Unlock()
 		s.appendLogf("保存配置文件失败：%s，%v", strings.TrimSpace(name), err)
@@ -329,6 +328,7 @@ func (s *Service) ActivateSubscription(ctx context.Context, id string) (model.Su
 
 	s.mu.Lock()
 	original := append([]model.Subscription(nil), s.subscriptions...)
+	var changed []model.Subscription
 	for index := range s.subscriptions {
 		s.subscriptions[index].Enabled = s.subscriptions[index].ID == id
 		if s.subscriptions[index].Enabled {
@@ -336,8 +336,11 @@ func (s *Service) ActivateSubscription(ctx context.Context, id string) (model.Su
 		} else if s.subscriptions[index].Status == "active" {
 			s.subscriptions[index].Status = "ready"
 		}
+		if s.subscriptions[index] != original[index] {
+			changed = append(changed, s.subscriptions[index])
+		}
 	}
-	if err := s.saveSubscriptionsLocked(); err != nil {
+	if err := s.store.saveSubscriptions(changed...); err != nil {
 		s.subscriptions = original
 		s.mu.Unlock()
 		return model.Subscription{}, err
@@ -724,7 +727,7 @@ func (s *Service) updateSubscriptionStatus(id, status, reason string, previewAva
 		if reason == "" {
 			item.LastSuccess = now
 		}
-		if err := s.saveSubscriptionsLocked(); err != nil {
+		if err := s.store.saveSubscriptions(*item); err != nil {
 			*item = previous
 			s.appendLogLocked(fmt.Sprintf("保存订阅状态失败：%v", err))
 			return err
@@ -762,46 +765,14 @@ func (s *Service) findSubscription(id string) (model.Subscription, error) {
 }
 
 func (s *Service) loadSubscriptions() error {
-	data, found, err := s.store.get(stateSubscriptions)
+	items, err := s.store.loadSubscriptions(filepath.Join(s.cfg.DataDir, "subscriptions.json"))
 	if err != nil {
 		return err
 	}
-	if !found {
-		data, err = os.ReadFile(filepath.Join(s.cfg.DataDir, "subscriptions.json"))
-		if err != nil && !errors.Is(err, os.ErrNotExist) {
-			return err
-		}
-	}
-
-	if len(strings.TrimSpace(string(data))) == 0 {
-		data = []byte("[]")
-	}
-
-	var items []model.Subscription
-	if err := json.Unmarshal(data, &items); err != nil {
-		return err
-	}
-	for index := range items {
-		interval, intervalErr := parseInterval(items[index].SyncInterval)
-		items[index].AutoSync = intervalErr == nil && interval > 0
-	}
-
 	s.mu.Lock()
-	defer s.mu.Unlock()
 	s.subscriptions = items
-	if !found {
-		return s.saveSubscriptionsLocked()
-	}
+	s.mu.Unlock()
 	return nil
-}
-
-func (s *Service) saveSubscriptionsLocked() error {
-	data, err := json.Marshal(s.subscriptions)
-	if err != nil {
-		return err
-	}
-
-	return s.store.put(stateSubscriptions, data)
 }
 
 func (s *Service) ensureLayout() error {

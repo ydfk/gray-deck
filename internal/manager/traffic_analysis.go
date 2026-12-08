@@ -1,6 +1,8 @@
 package manager
 
 import (
+	"context"
+	"database/sql"
 	"encoding/json"
 	"strings"
 	"time"
@@ -14,29 +16,31 @@ type TrafficAnalysisQuery struct {
 	Hour     string
 	Protocol string
 	Target   string
+	Node     string
 }
 
-func (s *Service) TrafficAnalysis(query TrafficAnalysisQuery) (model.TrafficAnalysisReport, error) {
+const trafficNode = "coalesce(json_extract(c.detail,'$.node'),'')"
+
+func (s *Service) TrafficAnalysis(ctx context.Context, query TrafficAnalysisQuery) (model.TrafficAnalysisReport, error) {
 	if s.traffic == nil {
 		return model.TrafficAnalysisReport{}, ErrTrafficUnavailable
 	}
-	return s.traffic.analysis(time.Now(), query)
+	return s.traffic.analysis(ctx, time.Now(), query)
 }
 
-func (c *trafficCollector) analysis(now time.Time, query TrafficAnalysisQuery) (model.TrafficAnalysisReport, error) {
+func (c *trafficCollector) analysis(ctx context.Context, now time.Time, query TrafficAnalysisQuery) (model.TrafficAnalysisReport, error) {
 	filters, args, err := connectionFilters(query.TrafficConnectionQuery)
 	if err != nil {
 		return model.TrafficAnalysisReport{}, err
 	}
-	if len(query.Protocol) > 128 || len(query.Target) > 512 {
+	if len(query.Protocol) > 512 || len(query.Target) > 512 || len(query.Node) > 512 {
 		return model.TrafficAnalysisReport{}, ErrTrafficDetailQuery
 	}
 	c.mu.RLock()
-	defer c.mu.RUnlock()
-	if c.details == nil {
-		return model.TrafficAnalysisReport{}, ErrTrafficUnavailable
-	}
+	details, disabled := c.details, c.policy.detailsDisabled
+	storageError := details != nil && details.storageError
 	window, found := c.connectionWindow(now, query.Period)
+	c.mu.RUnlock()
 	if !found {
 		return model.TrafficAnalysisReport{}, ErrTrafficPeriod
 	}
@@ -44,30 +48,54 @@ func (c *trafficCollector) analysis(now time.Time, query TrafficAnalysisQuery) (
 	if err != nil {
 		return model.TrafficAnalysisReport{}, err
 	}
+	if disabled {
+		return model.TrafficAnalysisReport{
+			Disabled: true, Timeline: []model.TrafficAnalysisRow{}, Targets: []model.TrafficAnalysisRow{},
+			Protocols: []model.TrafficAnalysisRow{}, Nodes: []model.TrafficAnalysisRow{}, Accesses: []model.TrafficAccessRow{},
+		}, nil
+	}
+	if details == nil {
+		return model.TrafficAnalysisReport{}, ErrTrafficUnavailable
+	}
 	if query.Protocol != "" {
 		filters, args = append(filters, "c.protocol=?"), append(args, query.Protocol)
 	}
 	if query.Target != "" {
 		filters, args = append(filters, "c.target=?"), append(args, query.Target)
 	}
+	if query.Node != "" {
+		filters, args = append(filters, trafficNode+"=?"), append(args, query.Node)
+	}
 	filters = append(filters, "a.minute>=?", "a.minute<?")
 	args = append(args, window.start.Unix(), window.end.Unix())
 	scope := " FROM activity a JOIN connections c ON c.id=a.id WHERE " + strings.Join(filters, " AND ")
-	var report model.TrafficAnalysisReport
-	report.Timeline, report.Totals, err = c.analysisTimeline(scope, args, query)
+	tx, err := details.db.BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
+	if err != nil {
+		return model.TrafficAnalysisReport{}, err
+	}
+	defer tx.Rollback()
+	report := model.TrafficAnalysisReport{StorageError: storageError}
+	report.Timeline, report.Totals, err = c.analysisTimeline(ctx, tx, scope, args, query)
 	if err != nil {
 		return report, err
 	}
-	report.Protocols, err = c.analysisRanking("c.protocol", scope, args)
+	report.Protocols, err = analysisRanking(ctx, tx, "c.protocol", scope, args)
 	if err != nil {
 		return report, err
 	}
-	report.Targets, err = c.analysisRanking("c.target", scope, args)
+	report.Targets, err = analysisRanking(ctx, tx, "c.target", scope, args)
 	if err != nil {
 		return report, err
 	}
-	report.Accesses, err = c.analysisAccesses(scope, args)
-	return report, err
+	report.Nodes, err = analysisRanking(ctx, tx, trafficNode, scope, args)
+	if err != nil {
+		return report, err
+	}
+	report.Accesses, err = c.analysisAccesses(ctx, tx, scope, args)
+	if err != nil {
+		return report, err
+	}
+	return report, tx.Commit()
 }
 
 func (c *trafficCollector) analysisWindow(window trafficWindow, day, hour string) (trafficWindow, error) {
@@ -99,8 +127,8 @@ func (c *trafficCollector) analysisWindow(window trafficWindow, day, hour string
 	return window, nil
 }
 
-func (c *trafficCollector) analysisTimeline(scope string, args []any, query TrafficAnalysisQuery) ([]model.TrafficAnalysisRow, model.TrafficBytes, error) {
-	rows, err := c.details.db.Query("SELECT a.minute,sum(a.upload),sum(a.download)"+scope+" GROUP BY a.minute ORDER BY a.minute", args...)
+func (c *trafficCollector) analysisTimeline(ctx context.Context, tx *sql.Tx, scope string, args []any, query TrafficAnalysisQuery) ([]model.TrafficAnalysisRow, model.TrafficBytes, error) {
+	rows, err := tx.QueryContext(ctx, "SELECT a.minute,sum(a.upload),sum(a.download)"+scope+" GROUP BY a.minute ORDER BY a.minute", args...)
 	if err != nil {
 		return nil, model.TrafficBytes{}, err
 	}
@@ -132,8 +160,8 @@ func (c *trafficCollector) analysisTimeline(scope string, args []any, query Traf
 	return items, totals, rows.Err()
 }
 
-func (c *trafficCollector) analysisRanking(column, scope string, args []any) ([]model.TrafficAnalysisRow, error) {
-	rows, err := c.details.db.Query("SELECT "+column+",sum(a.upload),sum(a.download)"+scope+
+func analysisRanking(ctx context.Context, tx *sql.Tx, column, scope string, args []any) ([]model.TrafficAnalysisRow, error) {
+	rows, err := tx.QueryContext(ctx, "SELECT "+column+",sum(a.upload),sum(a.download)"+scope+
 		" GROUP BY "+column+" ORDER BY sum(a.upload)+sum(a.download) DESC,"+column+" LIMIT 12", args...)
 	if err != nil {
 		return nil, err
@@ -151,8 +179,8 @@ func (c *trafficCollector) analysisRanking(column, scope string, args []any) ([]
 	return items, rows.Err()
 }
 
-func (c *trafficCollector) analysisAccesses(scope string, args []any) ([]model.TrafficAccessRow, error) {
-	rows, err := c.details.db.Query(`
+func (c *trafficCollector) analysisAccesses(ctx context.Context, tx *sql.Tx, scope string, args []any) ([]model.TrafficAccessRow, error) {
+	rows, err := tx.QueryContext(ctx, `
 		SELECT c.detail,min(a.minute),max(a.minute),sum(a.upload),sum(a.download)`+scope+`
 		GROUP BY c.id ORDER BY sum(a.upload)+sum(a.download) DESC,c.id LIMIT 20`, args...)
 	if err != nil {

@@ -31,10 +31,6 @@ type trafficPolicy struct {
 	detailsDisabled bool
 }
 
-func (p trafficPolicy) summaryBudget() int {
-	return p.maxBytes - min(trafficDBReserve, p.maxBytes/4)
-}
-
 func (p trafficPolicy) logLimit() int {
 	logByteBudget := p.maxBytes / 8
 	return min(maxLogEntries, max(1, logByteBudget/(maxLogRunes*4)))

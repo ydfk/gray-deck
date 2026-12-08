@@ -150,7 +150,7 @@ func TestTrafficDetailMigratesCompleteJournalRows(t *testing.T) {
 	if _, err := os.Stat(path); err != nil {
 		t.Fatalf("应保留旧版文件作为迁移备份：%v", err)
 	}
-	analysis, err := collector.analysis(at, TrafficAnalysisQuery{})
+	analysis, err := collector.analysis(t.Context(), at, TrafficAnalysisQuery{})
 	if err != nil || analysis.Totals.Download != 0 {
 		t.Fatalf("旧累计值不应伪造分时用量：%+v，%v", analysis, err)
 	}
@@ -186,7 +186,7 @@ func TestTrafficHistoryUsesOneSharedSizeBudget(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, found, err := collector.store.get(stateTraffic); err != nil || !found {
+	if _, found, err := collector.store.get(stateTrafficCheckpoint); err != nil || !found {
 		t.Fatalf("共享数据库缺少流量汇总：%v", err)
 	}
 	if int(info.Size()) > policy.maxBytes {
